@@ -229,7 +229,8 @@ export async function scanMedia(root, opts = {}) {
     if (override?.type === 'movie') {
       for (const file of dirFiles) {
         const fileBase = cleanTitle(stripExt(basename(file.relPath)));
-        const part = isMoviePart(file.relPath) ? moviePartLabel(file.relPath) : null;
+        const base = basename(file.relPath);
+        const part = isMoviePart(base) ? moviePartLabel(base) : null;
         const displayTitle = fileBase && dirFiles.length === 1
           ? fileBase
           : (override.title || rootTitle || fileBase || stripExt(basename(file.relPath)));
@@ -307,8 +308,9 @@ export async function scanMedia(root, opts = {}) {
     // Правило 3: фильмы (в том числе многочастные).
     for (const file of dirFiles) {
       const baseTitle = cleanTitle(stripExt(basename(file.relPath)));
-      const part = dirFiles.length > 1 && isMoviePart(file.relPath)
-        ? moviePartLabel(file.relPath)
+      const base = basename(file.relPath);
+      const part = dirFiles.length > 1 && isMoviePart(base)
+        ? moviePartLabel(base)
         : null;
       let title;
       let year;

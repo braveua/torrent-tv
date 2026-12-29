@@ -36,6 +36,7 @@ function movieCard(m) {
     part: m.part ?? null,
     metaMissing: Boolean(m.metaMissing),
     size: m.size,
+    filesCount: m.files?.length ?? 1,
   };
 }
 
@@ -145,7 +146,14 @@ async function main() {
   app.get('/api/movies/:id', async (req, reply) => {
     const movie = state.library?.movies.find((m) => m.id === req.params.id);
     if (!movie) return reply.code(404).send({ error: 'Фильм не найден' });
-    return { ...movieCard(movie), file: movie.file, backdrop: movie.backdrop, overview: movie.overview, runtime: movie.runtime };
+    return {
+      ...movieCard(movie),
+      file: movie.file,
+      files: movie.files,
+      backdrop: movie.backdrop,
+      overview: movie.overview,
+      runtime: movie.runtime,
+    };
   });
 
   app.get('/api/shows/:key', async (req, reply) => {

@@ -261,7 +261,32 @@ export async function scanAndEnrich({ mediaDir, overrides, cache, postersDir, tm
     return applyShowMeta(show, rec);
   });
 
-  movies.sort((a, b) => a.title.localeCompare(b.title, 'ru'));
+  // Одинаковые фильмы в разных релизах объединяем в одну карточку (файлы
+  // сохраняем списком). Многочастные фильмы (part) не объединяем.
+  const mergedByKey = new Map();
+  const dedupedMovies = [];
+  for (const movie of movies) {
+    const files = movie.files ?? [{
+      id: movie.id,
+      file: movie.file,
+      size: movie.size,
+      part: movie.part ?? null,
+    }];
+    const mergeKey = !movie.part
+      ? (movie.tmdbId
+        ? `tmdb:${movie.tmdbId}`
+        : `local:${normKey(movie.localTitle ?? movie.title)}:${movie.year ?? ''}`)
+      : null;
+    if (mergeKey && mergedByKey.has(mergeKey)) {
+      mergedByKey.get(mergeKey).files.push(...files);
+      continue;
+    }
+    const entry = { ...movie, files };
+    if (mergeKey) mergedByKey.set(mergeKey, entry);
+    dedupedMovies.push(entry);
+  }
+
+  dedupedMovies.sort((a, b) => a.title.localeCompare(b.title, 'ru'));
   shows.sort((a, b) => a.title.localeCompare(b.title, 'ru'));
 
   const episodeCount = shows.reduce(
@@ -274,15 +299,15 @@ export async function scanAndEnrich({ mediaDir, overrides, cache, postersDir, tm
     enrichedAt: new Date().toISOString(),
     root: raw.root,
     counts: {
-      movies: movies.length,
+      movies: dedupedMovies.length,
       shows: shows.length,
       episodes: episodeCount,
       metaMissing: [
-        ...movies.filter((m) => m.metaMissing).map((m) => `movie: ${m.localTitle ?? m.title}`),
+        ...dedupedMovies.filter((m) => m.metaMissing).map((m) => `movie: ${m.localTitle ?? m.title}`),
         ...shows.filter((s) => s.metaMissing).map((s) => `tv: ${s.localTitle ?? s.title}`),
       ].length,
     },
-    movies,
+    movies: dedupedMovies,
     shows,
     issues: raw.issues,
   };
