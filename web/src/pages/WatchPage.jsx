@@ -114,7 +114,6 @@ function Player({ fileId }) {
 
   const [play, setPlay] = useState(null);
   const [error, setError] = useState(null);
-  const [resumeFrom, setResumeFrom] = useState(null);
   const [audioIndex, setAudioIndex] = useState(null);
   const [selectedSub, setSelectedSub] = useState(null);
   const [subText, setSubText] = useState('');
@@ -182,7 +181,6 @@ function Player({ fileId }) {
     const v = videoRef.current;
     setPlay(null);
     setError(null);
-    setResumeFrom(null);
     setSelectedSub(null);
     selectedSubRef.current = null;
     setSubText('');
@@ -211,7 +209,7 @@ function Player({ fileId }) {
         }
         durationRef.current = info.duration ?? 0;
         setDuration(info.duration ?? 0);
-        pendingSeekRef.current = { time: startAt, play: true, resume: startAt > 0 };
+        pendingSeekRef.current = { time: startAt, play: true };
         const firstAudio = info.audios?.[0]?.index ?? null;
         setAudioIndex(firstAudio);
         setPlay(info);
@@ -563,62 +561,71 @@ function Player({ fileId }) {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
       const v = videoRef.current;
       if (!v) return;
-      switch (e.key) {
-        case ' ':
-        case 'k':
-        case 'K':
+      const code = e.code || '';
+      const key = (e.key || '').toLowerCase();
+
+      // Клавиши-буквы проверяем по физическому коду и по буквам обеих раскладок.
+      if (key === ' ' || code === 'Space' || code === 'KeyK' || key === 'k' || key === 'к') {
+        e.preventDefault();
+        togglePlay();
+        bumpControls();
+        return;
+      }
+      if (key === 'arrowleft') {
+        e.preventDefault();
+        seekBy(e.shiftKey ? -SKIP_LONG : -SKIP_STEP);
+        return;
+      }
+      if (key === 'arrowright') {
+        e.preventDefault();
+        seekBy(e.shiftKey ? SKIP_LONG : SKIP_STEP);
+        return;
+      }
+      if (key === 'arrowup') {
+        e.preventDefault();
+        adjustVolume(0.1);
+        return;
+      }
+      if (key === 'arrowdown') {
+        e.preventDefault();
+        adjustVolume(-0.1);
+        return;
+      }
+      if (code === 'KeyM' || key === 'm' || key === 'м') {
+        e.preventDefault();
+        toggleMute();
+        return;
+      }
+      if (code === 'KeyF' || key === 'f' || key === 'ф') {
+        e.preventDefault();
+        toggleFullscreen();
+        return;
+      }
+      if (code === 'KeyC' || key === 'c' || key === 'с') {
+        e.preventDefault();
+        toggleSubtitle();
+        return;
+      }
+      if (key === '?') {
+        e.preventDefault();
+        setShowHelp((prev) => !prev);
+        setControlsVisible(true);
+        return;
+      }
+      if (key === 'escape') {
+        if (showHelp) {
           e.preventDefault();
-          togglePlay();
-          bumpControls();
-          break;
-        case 'ArrowLeft':
-          e.preventDefault();
-          seekBy(e.shiftKey ? -SKIP_LONG : -SKIP_STEP);
-          break;
-        case 'ArrowRight':
-          e.preventDefault();
-          seekBy(e.shiftKey ? SKIP_LONG : SKIP_STEP);
-          break;
-        case 'ArrowUp':
-          e.preventDefault();
-          adjustVolume(0.1);
-          break;
-        case 'ArrowDown':
-          e.preventDefault();
-          adjustVolume(-0.1);
-          break;
-        case 'm':
-        case 'M':
-          e.preventDefault();
-          toggleMute();
-          break;
-        case 'f':
-        case 'F':
-          e.preventDefault();
-          toggleFullscreen();
-          break;
-        case 'c':
-        case 'C':
-          e.preventDefault();
-          toggleSubtitle();
-          break;
-        case '?':
-          e.preventDefault();
-          setShowHelp((prev) => !prev);
-          setControlsVisible(true);
-          break;
-        case 'Escape':
-          if (showHelp) {
-            e.preventDefault();
-            setShowHelp(false);
-          }
-          break;
-        default:
-          if (/^[0-9]$/.test(e.key)) {
-            e.preventDefault();
-            const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : durationRef.current;
-            if (dur > 0) seekTo((dur * Number(e.key)) / 10);
-          }
+          setShowHelp(false);
+        }
+        return;
+      }
+      const digitMatch = /^[0-9]$/.test(key)
+        ? key
+        : (!e.shiftKey && /^Digit[0-9]$/.test(code) ? code.slice(5) : null);
+      if (digitMatch != null) {
+        e.preventDefault();
+        const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : durationRef.current;
+        if (dur > 0) seekTo((dur * Number(digitMatch)) / 10);
       }
     }
     window.addEventListener('keydown', onKey);
@@ -649,7 +656,6 @@ function Player({ fileId }) {
       } catch {
         // ignore
       }
-      if (pending.resume) setResumeFrom(pending.time);
     }
     setSwitchingAudio(false);
     if (pending.play) {
@@ -696,7 +702,6 @@ function Player({ fileId }) {
     setPlaying(false);
     setWaiting(false);
     postProgress(0, videoRef.current?.duration ?? 0);
-    setResumeFrom(null);
   }
 
   function handleVolumeChange() {
@@ -714,7 +719,6 @@ function Player({ fileId }) {
     pendingSeekRef.current = {
       time: v && Number.isFinite(v.currentTime) ? v.currentTime : timeRef.current,
       play: v ? !v.paused && !v.ended : true,
-      resume: false,
     };
     setSwitchingAudio(true);
     setAudioIndex(next);
@@ -769,18 +773,6 @@ function Player({ fileId }) {
     }
     setDragging(null);
     seekTo(target);
-  }
-
-  function startOver() {
-    const v = videoRef.current;
-    setResumeFrom(null);
-    pendingSeekRef.current = null;
-    if (v) {
-      v.currentTime = 0;
-      timeRef.current = 0;
-      setCurrentTime(0);
-    }
-    postProgress(0, v?.duration ?? 0);
   }
 
   if (error) {
@@ -884,32 +876,6 @@ function Player({ fileId }) {
         ) : null}
         {subError ? (
           <div className="subs-status subs-error">{subError}</div>
-        ) : null}
-
-        {resumeFrom && resumeFrom > 15 ? (
-          <div className="resume-toast">
-            <span>Продолжаем с {formatTime(resumeFrom)}</span>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                startOver();
-              }}
-            >
-              Смотреть сначала
-            </button>
-            <button
-              type="button"
-              className="toast-close"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                setResumeFrom(null);
-              }}
-              aria-label="Закрыть"
-            >
-              ×
-            </button>
-          </div>
         ) : null}
 
         {showHelp ? (

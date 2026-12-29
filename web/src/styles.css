@@ -1158,42 +1158,6 @@ input {
   text-align: center;
 }
 
-.resume-toast {
-  position: absolute;
-  top: 14px;
-  left: 14px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(10, 12, 16, 0.82);
-  backdrop-filter: blur(8px);
-  font-size: 13px;
-  color: #dfe4ec;
-  z-index: 8;
-}
-
-.resume-toast button {
-  padding: 5px 10px;
-  border-radius: 7px;
-  border: none;
-  background: var(--accent);
-  color: var(--accent-dark);
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.resume-toast .toast-close {
-  padding: 2px 7px;
-  background: rgba(255, 255, 255, 0.12);
-  color: #dfe4ec;
-  font-size: 15px;
-  line-height: 1.2;
-}
-
 .watch-meta {
   margin-top: 12px;
   font-size: 12px;
@@ -1271,11 +1235,6 @@ input {
 
   .watch-tag {
     display: none;
-  }
-
-  .resume-toast {
-    flex-wrap: wrap;
-    max-width: calc(100% - 28px);
   }
 
   .player-controls {
