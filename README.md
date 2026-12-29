@@ -31,6 +31,8 @@ API_KEY=...     # TMDB v3 API key (запасной вариант)
 MEDIA_DIR=/mnt/filesrv/torrent
 DATA_DIR=server/data
 PORT=3000
+HOST=127.0.0.1
+MAX_SEGMENTS=3        # одновременных ffmpeg-сегментов (меньше на слабом CPU)
 ```
 
 `.env` в git не попадает.

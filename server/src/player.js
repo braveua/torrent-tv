@@ -6,11 +6,12 @@ import { open, readFile, readdir, mkdtemp, writeFile, rm } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, posix, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { config } from './config.js';
 
 const execFileAsync = promisify(execFile);
 
 export const SEGMENT_DURATION = 6;
-const MAX_CONCURRENT_SEGMENTS = 3;
+const MAX_CONCURRENT_SEGMENTS = config.maxSegments;
 const PROBE_VERSION = 3;
 
 const SUPPORTED_SUB_CODECS = new Set([

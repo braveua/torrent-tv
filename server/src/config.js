@@ -34,6 +34,7 @@ export const config = {
   publicDir: resolve(ROOT_DIR, 'server/public'),
   port: Number(process.env.PORT || 3000),
   host: process.env.HOST || '127.0.0.1',
+  maxSegments: Math.max(1, Number(process.env.MAX_SEGMENTS) || 3),
   tmdbToken: process.env.API_TOKEN || '',
   tmdbApiKey: process.env.API_KEY || '',
 };
