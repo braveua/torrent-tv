@@ -1,0 +1,15 @@
+{
+  "name": "torrent-tv",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "scan": "node server/src/scan.js",
+    "build": "npm run build -w web",
+    "start": "node server/src/index.js",
+    "dev": "npm run build && npm start"
+  }
+}

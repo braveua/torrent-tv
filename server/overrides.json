@@ -1,0 +1,6 @@
+{
+  "paths": {
+    "7 Season": { "title": "Family Guy", "type": "tv", "season": 7 },
+    "Obyknovennoe chudo": { "title": "Обыкновенное чудо", "year": 1978, "type": "movie" }
+  }
+}
