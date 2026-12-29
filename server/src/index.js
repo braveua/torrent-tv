@@ -1,6 +1,7 @@
 /** HTTP-сервер: API каталога + статика SPA + постеры. */
 import fastifyStatic from '@fastify/static';
 import Fastify from 'fastify';
+import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
@@ -13,6 +14,7 @@ import {
   loadProbeCache,
   probeFile,
   streamSegment,
+  streamSubtitleCues,
 } from './player.js';
 import { TmdbClient } from './tmdb.js';
 
@@ -23,6 +25,7 @@ const LIBRARY_FILE = join(DATA_DIR, 'library.json');
 const CACHE_FILE = join(DATA_DIR, 'tmdb-cache.json');
 const PROBE_FILE = join(DATA_DIR, 'probe-cache.json');
 const PROGRESS_FILE = join(DATA_DIR, 'progress.json');
+const SUBS_DIR = join(DATA_DIR, 'subs');
 const OVERRIDES_FILE = resolve(config.rootDir, 'server/overrides.json');
 const INDEX_HTML = join(PUBLIC_DIR, 'index.html');
 const MEDIA_ROOT = resolve(config.mediaDir);
@@ -189,9 +192,95 @@ async function runScan() {
   }
 }
 
+// ---------- Плеер: вспомогательные обработчики ----------
+
+function subCachePath(fileId, key) {
+  const hash = createHash('sha1').update(String(fileId)).digest('hex').slice(0, 20);
+  const safeKey = String(key).replace(/[^a-zA-Z0-9_-]/g, '');
+  return join(SUBS_DIR, `${hash}-${safeKey}.json`);
+}
+
+async function loadPlayableProbe(fileId, reply) {
+  const playable = resolvePlayable(fileId);
+  if (!playable) {
+    reply.code(404).send({ error: 'Файл не найден' });
+    return null;
+  }
+  let probe;
+  try {
+    probe = await probeFile(playable.fileEntry.file, playable.absPath);
+  } catch (err) {
+    reply.code(422).send({ error: `Не удалось прочитать видео: ${err.message}` });
+    return null;
+  }
+  scheduleProbeSave();
+  if (!probe.duration) {
+    reply.code(422).send({ error: 'Не удалось определить длительность видео' });
+    return null;
+  }
+  return { playable, probe };
+}
+
+/** index аудиодорожки по параметру URL; null — первая доступная; undefined — ошибка. */
+function resolveAudioForProbe(probe, rawAudio) {
+  if (rawAudio == null) return probe.audios?.[0]?.index ?? null;
+  const n = Number.parseInt(String(rawAudio), 10);
+  if (!Number.isInteger(n)) return undefined;
+  if (!(probe.audios ?? []).some((a) => a.index === n)) return undefined;
+  return n;
+}
+
+async function handleHlsPlaylist(req, reply, rawAudio) {
+  const ctx = await loadPlayableProbe(req.params.fileId, reply);
+  if (!ctx) return reply;
+  const audioIndex = resolveAudioForProbe(ctx.probe, rawAudio);
+  if (audioIndex === undefined) {
+    return reply.code(404).send({ error: 'Аудиодорожка не найдена' });
+  }
+  return reply
+    .header('Content-Type', 'application/vnd.apple.mpegurl')
+    .header('Cache-Control', 'no-cache')
+    .send(buildPlaylist(ctx.probe.duration));
+}
+
+async function handleHlsSegment(req, reply, rawAudio) {
+  const n = Number.parseInt(String(req.params.segment).replace(/\.ts$/, ''), 10);
+  if (!Number.isInteger(n) || n < 0) {
+    return reply.code(404).send({ error: 'Неверный сегмент' });
+  }
+  const ctx = await loadPlayableProbe(req.params.fileId, reply);
+  if (!ctx) return reply;
+  const audioIndex = resolveAudioForProbe(ctx.probe, rawAudio);
+  if (audioIndex === undefined) {
+    return reply.code(404).send({ error: 'Аудиодорожка не найдена' });
+  }
+  const { playable, probe } = ctx;
+  const start = n * SEGMENT_DURATION;
+  if (start >= probe.duration) {
+    return reply.code(404).send({ error: 'Сегмент за пределами видео' });
+  }
+  const segDuration = Math.min(SEGMENT_DURATION, probe.duration - start);
+
+  reply.hijack();
+  const res = reply.raw;
+  res.writeHead(200, {
+    'Content-Type': 'video/mp2t',
+    'Cache-Control': 'no-store',
+  });
+  await streamSegment({
+    absPath: playable.absPath,
+    start,
+    duration: segDuration,
+    audioIndex,
+    res,
+  });
+  return reply;
+}
+
 async function main() {
   await mkdir(POSTERS_DIR, { recursive: true });
   await mkdir(PUBLIC_DIR, { recursive: true });
+  await mkdir(SUBS_DIR, { recursive: true });
 
   if (!state.library) {
     state.library = await readJson(LIBRARY_FILE, null);
@@ -298,68 +387,106 @@ async function main() {
       duration: probe.duration,
       video: probe.video,
       audioTracks: probe.audios,
+      audios: probe.audios,
+      subtitles: probe.subtitles,
       hlsUrl: `/api/hls/${id}/index.m3u8`,
       streamUrl: `/api/stream/${id}`,
     };
   });
 
-  app.get('/api/hls/:fileId/index.m3u8', async (req, reply) => {
-    const playable = resolvePlayable(req.params.fileId);
-    if (!playable) return reply.code(404).send({ error: 'Файл не найден' });
-    let probe;
-    try {
-      probe = await probeFile(playable.fileEntry.file, playable.absPath);
-    } catch (err) {
-      return reply.code(422).send({ error: `Не удалось прочитать видео: ${err.message}` });
-    }
-    scheduleProbeSave();
-    if (!probe.duration) {
-      return reply.code(422).send({ error: 'Не удалось определить длительность видео' });
-    }
-    return reply
-      .header('Content-Type', 'application/vnd.apple.mpegurl')
-      .header('Cache-Control', 'no-cache')
-      .send(buildPlaylist(probe.duration));
-  });
+  app.get('/api/hls/:fileId/index.m3u8', async (req, reply) => (
+    handleHlsPlaylist(req, reply, null)
+  ));
+  app.get('/api/hls/:fileId/a/:audio/index.m3u8', async (req, reply) => (
+    handleHlsPlaylist(req, reply, req.params.audio)
+  ));
+  app.get('/api/hls/:fileId/seg/:segment', async (req, reply) => (
+    handleHlsSegment(req, reply, null)
+  ));
+  app.get('/api/hls/:fileId/a/:audio/seg/:segment', async (req, reply) => (
+    handleHlsSegment(req, reply, req.params.audio)
+  ));
 
-  app.get('/api/hls/:fileId/seg/:segment', async (req, reply) => {
-    const playable = resolvePlayable(req.params.fileId);
-    if (!playable) return reply.code(404).send({ error: 'Файл не найден' });
+  app.get('/api/subs/:fileId/:key', async (req, reply) => {
+    const ctx = await loadPlayableProbe(req.params.fileId, reply);
+    if (!ctx) return reply;
+    const { playable, probe } = ctx;
+    const sub = probe.subtitles.find((s) => s.key === req.params.key);
+    if (!sub) return reply.code(404).send({ error: 'Дорожка субтитров не найдена' });
 
-    const n = Number.parseInt(String(req.params.segment).replace(/\.ts$/, ''), 10);
-    if (!Number.isInteger(n) || n < 0) {
-      return reply.code(404).send({ error: 'Неверный сегмент' });
-    }
-
-    let probe;
-    try {
-      probe = await probeFile(playable.fileEntry.file, playable.absPath);
-    } catch (err) {
-      return reply.code(422).send({ error: `Не удалось прочитать видео: ${err.message}` });
-    }
-    scheduleProbeSave();
-    if (!probe.duration) {
-      return reply.code(422).send({ error: 'Не удалось определить длительность видео' });
-    }
-
-    const start = n * SEGMENT_DURATION;
-    if (start >= probe.duration) {
-      return reply.code(404).send({ error: 'Сегмент за пределами видео' });
-    }
-    const segDuration = Math.min(SEGMENT_DURATION, probe.duration - start);
+    const fromRaw = Number(req.query?.from);
+    const from = Number.isFinite(fromRaw) && fromRaw > 0
+      ? Math.round(fromRaw * 100) / 100
+      : 0;
+    const cachePath = subCachePath(req.params.fileId, sub.key);
+    const cached = await readJson(cachePath, null);
 
     reply.hijack();
     const res = reply.raw;
     res.writeHead(200, {
-      'Content-Type': 'video/mp2t',
-      'Cache-Control': 'no-store',
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      'X-Accel-Buffering': 'no',
     });
-    await streamSegment({
+
+    if (
+      cached
+      && Array.isArray(cached.cues)
+      && typeof cached.minFrom === 'number'
+      && cached.minFrom <= from + 0.001
+    ) {
+      for (const cue of cached.cues) {
+        if (cue.end > from) res.write(`${JSON.stringify(cue)}\n`);
+      }
+      res.write('{"done":true}\n');
+      res.end();
+      return reply;
+    }
+
+    const collected = [];
+    let finished = false;
+    const handle = streamSubtitleCues({
       absPath: playable.absPath,
-      start,
-      duration: segDuration,
-      res,
+      sub,
+      mediaRoot: MEDIA_ROOT,
+      from,
+      fileSize: playable.fileEntry.size,
+      onCue: (cue) => {
+        if (res.writableEnded) return;
+        collected.push(cue);
+        res.write(`${JSON.stringify(cue)}\n`);
+      },
     });
+    res.on('close', () => {
+      if (!finished) handle.kill();
+    });
+
+    try {
+      await handle.promise;
+      finished = true;
+      if (!res.writableEnded) {
+        res.write('{"done":true}\n');
+        res.end();
+      }
+      const seen = new Set();
+      const cues = [];
+      for (const cue of collected) {
+        const k = `${cue.start}|${cue.end}|${cue.text}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        cues.push(cue);
+      }
+      cues.sort((a, b) => a.start - b.start || a.end - b.end);
+      await writeJsonAtomic(cachePath, { minFrom: from, cues }).catch(() => {});
+    } catch (err) {
+      finished = true;
+      if (!res.writableEnded) {
+        if (err?.message !== 'cancelled') {
+          res.write(`${JSON.stringify({ error: 'Не удалось загрузить субтитры' })}\n`);
+        }
+        res.end();
+      }
+    }
     return reply;
   });
 
