@@ -104,9 +104,14 @@ export default function ShowPage() {
                   : <span>{pad2(Number(season))}×{pad2(ep.episode)}</span>}
               </div>
               <div className="ep-body">
-                <div className="ep-head">
-                  <span className="ep-num">S{pad2(Number(season))}E{pad2(ep.episode)}</span>
-                  <h3>{ep.title}</h3>
+                <div className="ep-top">
+                  <div className="ep-head">
+                    <span className="ep-num">S{pad2(Number(season))}E{pad2(ep.episode)}</span>
+                    <h3>{ep.title}</h3>
+                  </div>
+                  <Link className="ep-play" to={`/watch/${ep.id}`}>
+                    <span className="play-icon">▶</span> Смотреть
+                  </Link>
                 </div>
                 {ep.overview ? <p className="ep-overview">{ep.overview}</p> : null}
                 <div className="ep-file">{ep.file} · {formatSize(ep.size)}</div>

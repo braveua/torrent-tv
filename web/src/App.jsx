@@ -5,6 +5,7 @@ import CatalogPage from './pages/CatalogPage.jsx';
 import MoviePage from './pages/MoviePage.jsx';
 import SearchPage from './pages/SearchPage.jsx';
 import ShowPage from './pages/ShowPage.jsx';
+import WatchPage from './pages/WatchPage.jsx';
 
 function TopBar({ onRescan, scanning }) {
   const navigate = useNavigate();
@@ -148,6 +149,7 @@ export default function App() {
         <Route path="/shows" element={<CatalogPage items={lib.shows} kind="show" />} />
         <Route path="/movie/:id" element={<MoviePage />} />
         <Route path="/show/:key" element={<ShowPage />} />
+        <Route path="/watch/:fileId" element={<WatchPage />} />
         <Route path="/search" element={<SearchPage lib={lib} />} />
         <Route path="*" element={<NotFound />} />
       </Routes>

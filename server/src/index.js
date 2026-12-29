@@ -1,11 +1,19 @@
 /** HTTP-сервер: API каталога + статика SPA + постеры. */
 import fastifyStatic from '@fastify/static';
 import Fastify from 'fastify';
-import { existsSync } from 'node:fs';
-import { mkdir, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { createReadStream, existsSync } from 'node:fs';
+import { mkdir, readFile, stat } from 'node:fs/promises';
+import { extname, join, resolve, sep } from 'node:path';
 import { config } from './config.js';
 import { readJson, scanAndEnrich, writeJsonAtomic } from './library.js';
+import {
+  SEGMENT_DURATION,
+  buildPlaylist,
+  dumpProbeCache,
+  loadProbeCache,
+  probeFile,
+  streamSegment,
+} from './player.js';
 import { TmdbClient } from './tmdb.js';
 
 const DATA_DIR = config.dataDir;
@@ -13,14 +21,97 @@ const POSTERS_DIR = join(DATA_DIR, 'posters');
 const PUBLIC_DIR = config.publicDir;
 const LIBRARY_FILE = join(DATA_DIR, 'library.json');
 const CACHE_FILE = join(DATA_DIR, 'tmdb-cache.json');
+const PROBE_FILE = join(DATA_DIR, 'probe-cache.json');
+const PROGRESS_FILE = join(DATA_DIR, 'progress.json');
 const OVERRIDES_FILE = resolve(config.rootDir, 'server/overrides.json');
 const INDEX_HTML = join(PUBLIC_DIR, 'index.html');
+const MEDIA_ROOT = resolve(config.mediaDir);
 
 const state = {
   library: null,
   scanning: false,
   scanPromise: null,
+  progress: {},
 };
+
+const VIDEO_MIME = {
+  '.mkv': 'video/x-matroska',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.avi': 'video/x-msvideo',
+  '.ts': 'video/mp2t',
+};
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+/** Найти файл (фильм или эпизод) в библиотеке по его id. */
+function findPlayable(library, fileId) {
+  if (!library) return null;
+  for (const movie of library.movies) {
+    const files = movie.files ?? [{
+      id: movie.id,
+      file: movie.file,
+      size: movie.size,
+      part: movie.part ?? null,
+    }];
+    const entry = files.find((f) => f.id === fileId);
+    if (entry) {
+      const parts = [
+        movie.year ? String(movie.year) : null,
+        movie.originalTitle && movie.originalTitle !== movie.title ? movie.originalTitle : null,
+        entry.part ?? movie.part ?? null,
+      ].filter(Boolean);
+      return {
+        kind: 'movie',
+        kindLabel: 'Фильм',
+        fileEntry: entry,
+        title: movie.title,
+        subtitle: parts.join(' · '),
+        backUrl: `/movie/${movie.id}`,
+        poster: movie.poster ?? null,
+        backdrop: movie.backdrop ?? null,
+      };
+    }
+  }
+  for (const show of library.shows) {
+    for (const [season, episodes] of Object.entries(show.seasons)) {
+      const ep = episodes.find((e) => e.id === fileId);
+      if (ep) {
+        return {
+          kind: 'episode',
+          kindLabel: 'Сериал',
+          fileEntry: ep,
+          title: show.title,
+          subtitle: `Сезон ${season} · Эпизод ${ep.episode} · ${ep.title ?? ''}`.trim(),
+          backUrl: `/show/${show.key}`,
+          poster: show.poster ?? null,
+          backdrop: show.backdrop ?? null,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function resolvePlayable(fileId) {
+  const found = findPlayable(state.library, fileId);
+  if (!found) return null;
+  const absPath = resolve(MEDIA_ROOT, found.fileEntry.file);
+  if (absPath !== MEDIA_ROOT && !absPath.startsWith(MEDIA_ROOT + sep)) return null;
+  return { ...found, absPath };
+}
+
+let probeSaveTimer = null;
+function scheduleProbeSave() {
+  clearTimeout(probeSaveTimer);
+  probeSaveTimer = setTimeout(() => {
+    writeJsonAtomic(PROBE_FILE, dumpProbeCache()).catch(() => {});
+  }, 500);
+}
 
 function movieCard(m) {
   return {
@@ -105,13 +196,14 @@ async function main() {
   if (!state.library) {
     state.library = await readJson(LIBRARY_FILE, null);
   }
+  loadProbeCache(await readJson(PROBE_FILE, {}));
+  state.progress = await readJson(PROGRESS_FILE, {});
 
   const app = Fastify({ logger: false });
 
   await app.register(fastifyStatic, {
     root: PUBLIC_DIR,
     index: ['index.html'],
-    wildcard: false,
   });
 
   await app.register(fastifyStatic, {
@@ -176,9 +268,199 @@ async function main() {
     }
   });
 
+  // ---------- Плеер ----------
+
+  app.get('/api/play/:fileId', async (req, reply) => {
+    const playable = resolvePlayable(req.params.fileId);
+    if (!playable) return reply.code(404).send({ error: 'Файл не найден' });
+    let probe;
+    try {
+      probe = await probeFile(playable.fileEntry.file, playable.absPath);
+    } catch (err) {
+      return reply.code(422).send({ error: `Не удалось прочитать видео: ${err.message}` });
+    }
+    scheduleProbeSave();
+    if (!probe.duration) {
+      return reply.code(422).send({ error: 'Не удалось определить длительность видео' });
+    }
+    const id = encodeURIComponent(req.params.fileId);
+    return {
+      id: req.params.fileId,
+      kind: playable.kind,
+      kindLabel: playable.kindLabel,
+      title: playable.title,
+      subtitle: playable.subtitle,
+      backUrl: playable.backUrl,
+      poster: playable.poster,
+      backdrop: playable.backdrop,
+      file: playable.fileEntry.file,
+      size: playable.fileEntry.size,
+      duration: probe.duration,
+      video: probe.video,
+      audioTracks: probe.audios,
+      hlsUrl: `/api/hls/${id}/index.m3u8`,
+      streamUrl: `/api/stream/${id}`,
+    };
+  });
+
+  app.get('/api/hls/:fileId/index.m3u8', async (req, reply) => {
+    const playable = resolvePlayable(req.params.fileId);
+    if (!playable) return reply.code(404).send({ error: 'Файл не найден' });
+    let probe;
+    try {
+      probe = await probeFile(playable.fileEntry.file, playable.absPath);
+    } catch (err) {
+      return reply.code(422).send({ error: `Не удалось прочитать видео: ${err.message}` });
+    }
+    scheduleProbeSave();
+    if (!probe.duration) {
+      return reply.code(422).send({ error: 'Не удалось определить длительность видео' });
+    }
+    return reply
+      .header('Content-Type', 'application/vnd.apple.mpegurl')
+      .header('Cache-Control', 'no-cache')
+      .send(buildPlaylist(probe.duration));
+  });
+
+  app.get('/api/hls/:fileId/seg/:segment', async (req, reply) => {
+    const playable = resolvePlayable(req.params.fileId);
+    if (!playable) return reply.code(404).send({ error: 'Файл не найден' });
+
+    const n = Number.parseInt(String(req.params.segment).replace(/\.ts$/, ''), 10);
+    if (!Number.isInteger(n) || n < 0) {
+      return reply.code(404).send({ error: 'Неверный сегмент' });
+    }
+
+    let probe;
+    try {
+      probe = await probeFile(playable.fileEntry.file, playable.absPath);
+    } catch (err) {
+      return reply.code(422).send({ error: `Не удалось прочитать видео: ${err.message}` });
+    }
+    scheduleProbeSave();
+    if (!probe.duration) {
+      return reply.code(422).send({ error: 'Не удалось определить длительность видео' });
+    }
+
+    const start = n * SEGMENT_DURATION;
+    if (start >= probe.duration) {
+      return reply.code(404).send({ error: 'Сегмент за пределами видео' });
+    }
+    const segDuration = Math.min(SEGMENT_DURATION, probe.duration - start);
+
+    reply.hijack();
+    const res = reply.raw;
+    res.writeHead(200, {
+      'Content-Type': 'video/mp2t',
+      'Cache-Control': 'no-store',
+    });
+    await streamSegment({
+      absPath: playable.absPath,
+      start,
+      duration: segDuration,
+      res,
+    });
+    return reply;
+  });
+
+  // Прямая отдача файла с поддержкой Range (для совместимых браузеров/скачивания).
+  app.get('/api/stream/:fileId', async (req, reply) => {
+    const playable = resolvePlayable(req.params.fileId);
+    if (!playable) return reply.code(404).send({ error: 'Файл не найден' });
+
+    let st;
+    try {
+      st = await stat(playable.absPath);
+    } catch {
+      return reply.code(404).send({ error: 'Файл отсутствует на диске' });
+    }
+    const size = st.size;
+    const mime = VIDEO_MIME[extname(playable.absPath).toLowerCase()] ?? 'application/octet-stream';
+    const rangeHeader = req.headers.range;
+
+    let start = 0;
+    let end = size - 1;
+    let status = 200;
+
+    if (rangeHeader) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
+      if (!m || (m[1] === '' && m[2] === '')) {
+        return reply
+          .code(416)
+          .header('Content-Range', `bytes */${size}`)
+          .send({ error: 'Некорректный Range' });
+      }
+      if (m[1] === '') {
+        const suffix = Number(m[2]);
+        start = Math.max(0, size - suffix);
+      } else {
+        start = Number(m[1]);
+        if (m[2] !== '') end = Math.min(Number(m[2]), size - 1);
+      }
+      if (!Number.isFinite(start) || start > end || start >= size) {
+        return reply
+          .code(416)
+          .header('Content-Range', `bytes */${size}`)
+          .send({ error: 'Range вне файла' });
+      }
+      status = 206;
+    }
+
+    const length = end - start + 1;
+    reply.hijack();
+    const res = reply.raw;
+    const headers = {
+      'Content-Type': mime,
+      'Content-Length': length,
+      'Accept-Ranges': 'bytes',
+      'Content-Disposition': 'inline',
+    };
+    if (status === 206) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+    res.writeHead(status, headers);
+    if (req.method === 'HEAD') {
+      res.end();
+      return reply;
+    }
+    const stream = createReadStream(playable.absPath, { start, end });
+    stream.on('error', () => {
+      if (!res.writableEnded) res.end();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+    return reply;
+  });
+
+  // ---------- Прогресс просмотра ----------
+
+  app.get('/api/progress/:fileId', async (req) => {
+    const item = state.progress[req.params.fileId];
+    return item ?? { position: 0, duration: 0, updatedAt: null };
+  });
+
+  app.post('/api/progress/:fileId', async (req, reply) => {
+    const body = req.body ?? {};
+    const position = Number(body.position);
+    const duration = Number(body.duration);
+    if (!Number.isFinite(position) || position < 0) {
+      return reply.code(400).send({ error: 'Некорректная позиция' });
+    }
+    state.progress[req.params.fileId] = {
+      position: Math.round(position),
+      duration: Number.isFinite(duration) && duration > 0 ? Math.round(duration) : 0,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeJsonAtomic(PROGRESS_FILE, state.progress);
+    return { ok: true };
+  });
+
   app.setNotFoundHandler(async (req, reply) => {
     const url = req.url.split('?')[0];
-    if (req.method === 'GET' && !url.startsWith('/api/') && !url.startsWith('/posters/')) {
+    if (
+      req.method === 'GET'
+      && !url.startsWith('/api/')
+      && !url.startsWith('/posters/')
+      && !url.startsWith('/assets/')
+    ) {
       if (existsSync(INDEX_HTML)) return reply.type('text/html').send(await readFile(INDEX_HTML));
     }
     return reply.code(404).send({ error: 'Не найдено' });

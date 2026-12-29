@@ -6,11 +6,13 @@ export default function MoviePage() {
   const { id } = useParams();
   const [movie, setMovie] = useState(null);
   const [error, setError] = useState(null);
+  const [selectedFile, setSelectedFile] = useState(null);
 
   useEffect(() => {
     let alive = true;
     setMovie(null);
     setError(null);
+    setSelectedFile(null);
     apiGet(`/api/movies/${encodeURIComponent(id)}`)
       .then((data) => { if (alive) setMovie(data); })
       .catch((err) => { if (alive) setError(err.message); });
@@ -37,7 +39,12 @@ export default function MoviePage() {
   }
 
   const secondary = secondaryTitle(movie);
-  const filesCount = movie.files?.length ?? movie.filesCount ?? 1;
+  const files = movie.files?.length
+    ? movie.files
+    : [{ id: movie.id, file: movie.file, size: movie.size }];
+  const filesCount = files.length;
+  const activeFile = files.find((f) => f.id === selectedFile)
+    ?? [...files].sort((a, b) => (b.size ?? 0) - (a.size ?? 0))[0];
 
   return (
     <main className="detail">
@@ -68,6 +75,25 @@ export default function MoviePage() {
           ) : null}
           {movie.overview ? <p className="overview">{movie.overview}</p> : null}
           {movie.metaMissing ? <p className="muted">Метаданные не найдены в TMDB.</p> : null}
+          <div className="watch-actions">
+            <Link className="btn-play" to={`/watch/${activeFile.id}`}>
+              <span className="play-icon">▶</span> Смотреть
+            </Link>
+            {files.length > 1 ? (
+              <select
+                className="file-select"
+                value={activeFile.id}
+                onChange={(e) => setSelectedFile(e.target.value)}
+                aria-label="Выбор файла"
+              >
+                {files.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.file.split('/').pop()} — {formatSize(f.size)}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+          </div>
           <div className="file-line">
             {movie.file} · {formatSize(movie.size)}
             {filesCount > 1 ? ` · ещё файлов: ${filesCount - 1}` : ''}
