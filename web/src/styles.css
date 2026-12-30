@@ -991,6 +991,12 @@ input {
   border-color: var(--accent);
 }
 
+.ctrl-speed {
+  width: 72px;
+  padding-left: 7px;
+  padding-right: 4px;
+}
+
 .volume-slider {
   width: 72px;
   height: 4px;

@@ -6,6 +6,7 @@ import { apiGet, formatSize } from '../api.js';
 const SKIP_STEP = 10;
 const SKIP_LONG = 60;
 const CONTROLS_TIMEOUT = 3000;
+const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 
 function formatTime(seconds) {
   const total = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
@@ -128,6 +129,7 @@ function Player({ fileId }) {
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [dragging, setDragging] = useState(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -294,6 +296,14 @@ function Player({ fileId }) {
       }
     };
   }, [play, audioIndex]);
+
+  // Скорость воспроизведения (в том числе после смены аудиодорожки).
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.defaultPlaybackRate = playbackRate;
+    v.playbackRate = playbackRate;
+  }, [playbackRate, play, audioIndex]);
 
   // Подписка на полноэкранный режим.
   useEffect(() => {
@@ -635,6 +645,8 @@ function Player({ fileId }) {
   function applyPendingOnMetadata() {
     const v = videoRef.current;
     if (!v) return;
+    v.defaultPlaybackRate = playbackRate;
+    v.playbackRate = playbackRate;
     const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : play?.duration;
     if (Number.isFinite(dur) && dur > 0) {
       durationRef.current = dur;
@@ -692,6 +704,8 @@ function Player({ fileId }) {
   }
 
   function handlePlaying() {
+    const v = videoRef.current;
+    if (v && v.playbackRate !== playbackRate) v.playbackRate = playbackRate;
     setWaiting(false);
     setSwitchingAudio(false);
     setPlaying(true);
@@ -729,6 +743,19 @@ function Player({ fileId }) {
     const value = e.target.value;
     if (e.target.blur) e.target.blur();
     setSelectedSub(value || null);
+    bumpControls();
+  }
+
+  function handleChangeSpeed(e) {
+    const next = Number(e.target.value);
+    if (e.target.blur) e.target.blur();
+    if (!Number.isFinite(next) || next <= 0 || !SPEED_OPTIONS.includes(next)) return;
+    setPlaybackRate(next);
+    const v = videoRef.current;
+    if (v) {
+      v.defaultPlaybackRate = next;
+      v.playbackRate = next;
+    }
     bumpControls();
   }
 
@@ -1007,6 +1034,19 @@ function Player({ fileId }) {
                   </select>
                 </label>
               ) : null}
+              <label className="select-wrap" title="Скорость воспроизведения">
+                <span className="select-label">Скорость</span>
+                <select
+                  className="ctrl-select ctrl-speed"
+                  value={playbackRate}
+                  onChange={handleChangeSpeed}
+                  aria-label="Скорость воспроизведения"
+                >
+                  {SPEED_OPTIONS.map((rate) => (
+                    <option key={rate} value={rate}>{rate}×</option>
+                  ))}
+                </select>
+              </label>
 
               <button
                 type="button"
