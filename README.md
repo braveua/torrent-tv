@@ -1,7 +1,8 @@
 # torrent-tv
 
 Веб-каталог медиатеки `~/filesrv/torrent` в стиле Kodi: фильмы, сериалы,
-постеры, описания, сезоны и эпизоды. Локальный запуск без nginx.
+постеры, описания, сезоны и эпизоды. Запускается локально или на текущей
+машине за nginx (`http://media.brave.home`).
 
 ## Запуск
 
@@ -22,6 +23,55 @@ PORT=3001 npm start   # другой порт
 HOST=0.0.0.0 npm start # доступ из локальной сети
 npm run dev -w web    # Vite dev-сервер (проксирует /api и /posters на :3000)
 ```
+
+## Доступ через nginx и автозапуск
+
+На текущей машине приложение слушает `127.0.0.1:3000`, nginx проксирует на
+него домены `http://media.brave.home` и `http://media.brave` (записи в
+`/etc/hosts` или DNS). Конфиг `/etc/nginx/sites-available/media.brave`:
+
+```nginx
+server {
+    listen 80;
+    listen [::]:80;
+    server_name media.brave.home media.brave;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;          # HLS и NDJSON субтитров идут потоком
+        proxy_request_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+}
+```
+
+Автозапуск — user-сервис systemd `~/.config/systemd/user/torrent-tv.service`:
+
+```ini
+[Unit]
+Description=torrent-tv media catalog
+After=network.target
+RequiresMountsFor=/mnt/filesrv/torrent
+
+[Service]
+Type=simple
+WorkingDirectory=/home/brave/projects/opencode/kodi
+ExecStart=/home/brave/.nvm/versions/node/v26.15.0/bin/node /home/brave/projects/opencode/kodi/server/src/index.js
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+```
+
+Управление: `systemctl --user status torrent-tv`, `systemctl --user restart torrent-tv`.
+После обновления кода: `npm run build && systemctl --user restart torrent-tv`.
 
 ## Настройки (.env в корне проекта)
 
@@ -93,4 +143,3 @@ GET  /posters/:file
 
 - Прогресс просмотра в интерфейсе («Продолжить просмотр», отметки у эпизодов).
 - Автопереход к следующему эпизоду.
-- Деплой на `filesrv` (Docker + nginx).
