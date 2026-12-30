@@ -4,7 +4,8 @@ import Fastify from 'fastify';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
-import { extname, join, resolve, sep } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { config } from './config.js';
 import { readJson, scanAndEnrich, writeJsonAtomic } from './library.js';
 import {
@@ -27,8 +28,39 @@ const PROBE_FILE = join(DATA_DIR, 'probe-cache.json');
 const PROGRESS_FILE = join(DATA_DIR, 'progress.json');
 const SUBS_DIR = join(DATA_DIR, 'subs');
 const OVERRIDES_FILE = resolve(config.rootDir, 'server/overrides.json');
+const OPENAPI_FILE = resolve(config.rootDir, 'docs/openapi.yaml');
 const INDEX_HTML = join(PUBLIC_DIR, 'index.html');
 const MEDIA_ROOT = resolve(config.mediaDir);
+const require = createRequire(import.meta.url);
+const SWAGGER_UI_DIR = dirname(require.resolve('swagger-ui-dist/package.json'));
+
+const SWAGGER_HTML = `<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>API — Медиатека</title>
+    <link rel="icon" type="image/png" href="/favicon-32x32.png" />
+    <link rel="stylesheet" href="/api/docs/assets/swagger-ui.css" />
+  </head>
+  <body>
+    <div id="swagger-ui"></div>
+    <script src="/api/docs/assets/swagger-ui-bundle.js"></script>
+    <script src="/api/docs/assets/swagger-ui-standalone-preset.js"></script>
+    <script>
+      window.addEventListener('load', function () {
+        window.ui = SwaggerUIBundle({
+          url: '/api/openapi.yaml',
+          dom_id: '#swagger-ui',
+          presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
+          layout: 'StandaloneLayout',
+          deepLinking: true,
+        });
+      });
+    </script>
+  </body>
+</html>
+`;
 
 const state = {
   library: null,
@@ -300,6 +332,30 @@ async function main() {
     prefix: '/posters/',
     decorateReply: false,
     maxAge: '7d',
+  });
+
+  await app.register(fastifyStatic, {
+    root: SWAGGER_UI_DIR,
+    prefix: '/api/docs/assets/',
+    decorateReply: false,
+    maxAge: '1d',
+  });
+
+  // ---------- Документация API ----------
+
+  const sendSwagger = async (req, reply) => (
+    reply.type('text/html; charset=utf-8').send(SWAGGER_HTML)
+  );
+  app.get('/api/docs', sendSwagger);
+  app.get('/api/docs/', sendSwagger);
+
+  app.get('/api/openapi.yaml', async (req, reply) => {
+    try {
+      const text = await readFile(OPENAPI_FILE, 'utf8');
+      return reply.type('application/yaml; charset=utf-8').send(text);
+    } catch {
+      return reply.code(404).send({ error: 'Спецификация OpenAPI не найдена' });
+    }
   });
 
   app.get('/api/status', async () => ({

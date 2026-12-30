@@ -1,0 +1,876 @@
+openapi: 3.0.3
+info:
+  title: Медиатека — API
+  version: 1.0.0
+  description: |
+    HTTP API веб-каталога медиатеки в стиле Kodi: каталог фильмов и сериалов,
+    HLS-транскодинг с выбором аудиодорожки, субтитры (внешние и встроенные),
+    Range-стрим исходного файла и сохранение прогресса просмотра.
+
+    Формат ошибок — `{"error": "..."}`. Базовый URL на текущей машине:
+    `http://media.brave.home` (локально — `http://localhost:3000`).
+  license:
+    name: UNLICENSED
+servers:
+  - url: http://media.brave.home
+    description: Доступ через nginx
+  - url: http://localhost:3000
+    description: Локальный сервер
+security: []
+tags:
+  - name: Каталог
+    description: Статус, библиотека, карточки фильмов и сериалов, скан
+  - name: Плеер
+    description: Информация о файле, HLS-сегменты, субтитры, исходный поток
+  - name: Прогресс
+    description: Сохранение и чтение позиции просмотра
+paths:
+  /api/status:
+    get:
+      tags: [Каталог]
+      summary: Статус сервера и каталога
+      operationId: getStatus
+      responses:
+        '200':
+          description: Текущее состояние
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /api/library:
+    get:
+      tags: [Каталог]
+      summary: Каталог фильмов и сериалов
+      operationId: getLibrary
+      responses:
+        '200':
+          description: Библиотека (карточки без подробных описаний)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Library'
+        '503':
+          description: Библиотека ещё не просканирована
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  scanning:
+                    type: boolean
+                  error:
+                    type: string
+  /api/movies/{id}:
+    get:
+      tags: [Каталог]
+      summary: Карточка фильма
+      operationId: getMovie
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID фильма (например, `mv-87ab1efd7ad2`)
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Подробная карточка фильма
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MovieDetail'
+        '404':
+          description: Фильм не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/shows/{key}:
+    get:
+      tags: [Каталог]
+      summary: Карточка сериала с сезонами и эпизодами
+      operationId: getShow
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: Ключ сериала (например, `50b236a6ec5f`)
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Подробная карточка сериала
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShowDetail'
+        '404':
+          description: Сериал не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/scan:
+    post:
+      tags: [Каталог]
+      summary: Пересканировать медиатеку
+      operationId: scanLibrary
+      description: |
+        Запускает полный обход `MEDIA_DIR` и пересборку `library.json`.
+        Ждёт окончания скана. Кэши TMDB, постеров, probe и прогресс сохраняются.
+        Если скан уже идёт, возвращается результат текущего скана.
+      responses:
+        '200':
+          description: Результат скана
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanResult'
+        '500':
+          description: Ошибка скана
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/play/{fileId}:
+    get:
+      tags: [Плеер]
+      summary: Данные файла для плеера
+      operationId: getPlayInfo
+      description: |
+        Возвращает метаданные файла (ffprobe), список аудиодорожек и субтитров
+        (внешние и встроенные), а также ссылки на HLS-плейлист и исходный поток.
+      parameters:
+        - $ref: '#/components/parameters/FileId'
+      responses:
+        '200':
+          description: Информация для воспроизведения
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayInfo'
+        '404':
+          description: Файл не найден в библиотеке
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Не удалось прочитать видео или определить длительность
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/hls/{fileId}/index.m3u8:
+    get:
+      tags: [Плеер]
+      summary: HLS-плейлист (первая аудиодорожка)
+      operationId: getHlsPlaylist
+      parameters:
+        - $ref: '#/components/parameters/FileId'
+      responses:
+        '200':
+          description: VOD-плейлист HLS
+          content:
+            application/vnd.apple.mpegurl:
+              schema:
+                type: string
+              example: |
+                #EXTM3U
+                #EXT-X-VERSION:3
+                #EXT-X-PLAYLIST-TYPE:VOD
+                #EXT-X-TARGETDURATION:7
+                #EXT-X-MEDIA-SEQUENCE:0
+                #EXTINF:6.000000,
+                seg/0.ts
+                #EXTINF:6.000000,
+                seg/1.ts
+                #EXT-X-ENDLIST
+        '404':
+          description: Файл не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Не удалось прочитать видео
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/hls/{fileId}/a/{audio}/index.m3u8:
+    get:
+      tags: [Плеер]
+      summary: HLS-плейлист с выбранной аудиодорожкой
+      operationId: getHlsPlaylistForAudio
+      parameters:
+        - $ref: '#/components/parameters/FileId'
+        - $ref: '#/components/parameters/Audio'
+      responses:
+        '200':
+          description: VOD-плейлист HLS (ссылки на сегменты относительные, `seg/N.ts`)
+          content:
+            application/vnd.apple.mpegurl:
+              schema:
+                type: string
+        '404':
+          description: Файл или аудиодорожка не найдены
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Не удалось прочитать видео
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/hls/{fileId}/seg/{segment}:
+    get:
+      tags: [Плеер]
+      summary: Сегмент HLS (первая аудиодорожка)
+      operationId: getHlsSegment
+      description: |
+        ffmpeg перекодирует фрагмент в H.264/AAC и отдаёт MPEG-TS.
+        Сегменты по 6 секунд, нумерация с 0. `segment` можно указывать как
+        `12` или `12.ts`.
+      parameters:
+        - $ref: '#/components/parameters/FileId'
+        - $ref: '#/components/parameters/Segment'
+      responses:
+        '200':
+          description: Сегмент MPEG-TS
+          content:
+            video/mp2t:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: Неверный сегмент, файл не найден или сегмент за пределами видео
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Не удалось прочитать видео
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/hls/{fileId}/a/{audio}/seg/{segment}:
+    get:
+      tags: [Плеер]
+      summary: Сегмент HLS с выбранной аудиодорожкой
+      operationId: getHlsSegmentForAudio
+      parameters:
+        - $ref: '#/components/parameters/FileId'
+        - $ref: '#/components/parameters/Audio'
+        - $ref: '#/components/parameters/Segment'
+      responses:
+        '200':
+          description: Сегмент MPEG-TS
+          content:
+            video/mp2t:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: Неверный сегмент, файл или аудиодорожка не найдены
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Не удалось прочитать видео
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/subs/{fileId}/{key}:
+    get:
+      tags: [Плеер]
+      summary: Субтитры в формате NDJSON
+      operationId: getSubtitles
+      description: |
+        Отдаёт поток строк NDJSON: `{"start": 602.186, "end": 605.523, "text": "..."}`
+        (время в секундах от начала файла). В конце — строка `{"done":true}`.
+        При ошибке в потоке может прийти `{"error":"..."}`.
+
+        В `text` переносы строк обозначены `\n`; допускается только разметка
+        `<i>`, `<b>`, `<u>`, остальные теги экранированы.
+
+        Параметр `from` задаёт стартовую позицию в секундах: сервер отдаёт
+        субтитры начиная с неё (при наличии полного кэша — мгновенно из
+        `server/data/subs/`). Внешние `.srt/.ass/.ssa/.vtt` и встроенные
+        дорожки MKV обрабатываются одинаково.
+      parameters:
+        - $ref: '#/components/parameters/FileId'
+        - name: key
+          in: path
+          required: true
+          description: Ключ субтитра из `subtitles[].key` (например, `s8` или `e1`)
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          description: С какой секунды начинать выдачу (по умолчанию 0)
+          schema:
+            type: number
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Поток NDJSON с репликами
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+              example: |
+                {"start":602.186,"end":605.523,"text":"Fine work, as always.\nWell done."}
+                {"start":605.648,"end":607.316,"text":"Thank you."}
+                {"done":true}
+        '404':
+          description: Файл или дорожка субтитров не найдены
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Не удалось прочитать видео
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/stream/{fileId}:
+    get:
+      tags: [Плеер]
+      summary: Исходный файл с поддержкой Range
+      operationId: streamFile
+      description: |
+        Прямая отдача исходного видеофайла. Поддерживает заголовок `Range`
+        (`bytes=START-END`, `bytes=START-`, `bytes=-SUFFIX`), отвечает `206`
+        с `Content-Range`.
+      parameters:
+        - $ref: '#/components/parameters/FileId'
+        - name: Range
+          in: header
+          required: false
+          description: Байтовый диапазон
+          schema:
+            type: string
+            example: bytes=0-1048575
+      responses:
+        '200':
+          description: Файл целиком
+          headers:
+            Accept-Ranges:
+              schema: { type: string, example: bytes }
+            Content-Length:
+              schema: { type: integer }
+          content:
+            video/x-matroska:
+              schema: { type: string, format: binary }
+            video/mp4:
+              schema: { type: string, format: binary }
+            video/x-msvideo:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '206':
+          description: Часть файла
+          headers:
+            Accept-Ranges:
+              schema: { type: string, example: bytes }
+            Content-Range:
+              schema: { type: string, example: bytes 0-1048575/5598286865 }
+            Content-Length:
+              schema: { type: integer }
+          content:
+            video/x-matroska:
+              schema: { type: string, format: binary }
+            video/mp4:
+              schema: { type: string, format: binary }
+            video/x-msvideo:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '404':
+          description: Файл не найден в библиотеке или отсутствует на диске
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '416':
+          description: Некорректный или выходящий за пределы файла Range
+          headers:
+            Content-Range:
+              schema: { type: string, example: bytes */5598286865 }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/progress/{fileId}:
+    get:
+      tags: [Прогресс]
+      summary: Сохранённая позиция просмотра
+      operationId: getProgress
+      parameters:
+        - $ref: '#/components/parameters/FileId'
+      responses:
+        '200':
+          description: Позиция (нули, если записи ещё нет)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Progress'
+    post:
+      tags: [Прогресс]
+      summary: Сохранить позицию просмотра
+      operationId: saveProgress
+      parameters:
+        - $ref: '#/components/parameters/FileId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProgressInput'
+      responses:
+        '200':
+          description: Позиция сохранена
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+        '400':
+          description: Некорректная позиция
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  parameters:
+    FileId:
+      name: fileId
+      in: path
+      required: true
+      description: ID воспроизводимого файла (фильма или эпизода), например `ep-a14d92f7db6e`
+      schema:
+        type: string
+    Audio:
+      name: audio
+      in: path
+      required: true
+      description: Индекс аудиопотока из `audios[].index` (не порядковый номер в массиве)
+      schema:
+        type: integer
+        example: 2
+    Segment:
+      name: segment
+      in: path
+      required: true
+      description: Номер сегмента с 0; допускается суффикс `.ts`
+      schema:
+        type: string
+        example: '0.ts'
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          example: Файл не найден
+    Counts:
+      type: object
+      properties:
+        movies: { type: integer }
+        shows: { type: integer }
+        episodes: { type: integer }
+        metaMissing: { type: integer }
+    Issue:
+      type: object
+      properties:
+        file:
+          type: string
+        reason:
+          type: string
+    Status:
+      type: object
+      properties:
+        scanning:
+          type: boolean
+        scannedAt:
+          type: string
+          format: date-time
+          nullable: true
+        enrichedAt:
+          type: string
+          format: date-time
+          nullable: true
+        counts:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Counts'
+    Library:
+      type: object
+      properties:
+        scannedAt:
+          type: string
+          format: date-time
+        enrichedAt:
+          type: string
+          format: date-time
+        counts:
+          $ref: '#/components/schemas/Counts'
+        issues:
+          type: array
+          items:
+            $ref: '#/components/schemas/Issue'
+        movies:
+          type: array
+          items:
+            $ref: '#/components/schemas/MovieCard'
+        shows:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShowCard'
+    MovieCard:
+      type: object
+      properties:
+        id:
+          type: string
+          example: mv-87ab1efd7ad2
+        kind:
+          type: string
+          enum: [movie]
+        title:
+          type: string
+          example: Анна
+        localTitle:
+          type: string
+          example: Anna
+        originalTitle:
+          type: string
+          nullable: true
+        year:
+          type: integer
+          nullable: true
+        poster:
+          type: string
+          nullable: true
+          example: /posters/movie-484641-poster.jpg
+        rating:
+          type: number
+          nullable: true
+        genres:
+          type: array
+          items:
+            type: string
+        part:
+          type: integer
+          nullable: true
+        metaMissing:
+          type: boolean
+        size:
+          type: integer
+          description: Размер основного файла в байтах
+        filesCount:
+          type: integer
+    MovieFile:
+      type: object
+      properties:
+        id:
+          type: string
+        file:
+          type: string
+          description: Относительный путь от MEDIA_DIR
+        size:
+          type: integer
+        part:
+          type: integer
+          nullable: true
+    MovieDetail:
+      allOf:
+        - $ref: '#/components/schemas/MovieCard'
+        - type: object
+          properties:
+            file:
+              type: string
+              description: Относительный путь основного файла
+            files:
+              type: array
+              items:
+                $ref: '#/components/schemas/MovieFile'
+            backdrop:
+              type: string
+              nullable: true
+            overview:
+              type: string
+              nullable: true
+            runtime:
+              type: integer
+              nullable: true
+              description: Длительность в минутах
+    ShowCard:
+      type: object
+      properties:
+        key:
+          type: string
+          example: 50b236a6ec5f
+        kind:
+          type: string
+          enum: [show]
+        title:
+          type: string
+        localTitle:
+          type: string
+        originalTitle:
+          type: string
+          nullable: true
+        year:
+          type: integer
+          nullable: true
+        poster:
+          type: string
+          nullable: true
+        rating:
+          type: number
+          nullable: true
+        genres:
+          type: array
+          items:
+            type: string
+        seasons:
+          type: array
+          items:
+            type: integer
+        episodeCount:
+          type: integer
+        needsAttention:
+          type: boolean
+        metaMissing:
+          type: boolean
+    Episode:
+      type: object
+      properties:
+        id:
+          type: string
+          example: ep-f9740852502f
+        file:
+          type: string
+          description: Относительный путь от MEDIA_DIR
+        episode:
+          type: integer
+        title:
+          type: string
+          nullable: true
+        titleLocal:
+          type: string
+          nullable: true
+        overview:
+          type: string
+          nullable: true
+        still:
+          type: string
+          nullable: true
+        size:
+          type: integer
+        mtime:
+          type: integer
+    ShowDetail:
+      allOf:
+        - $ref: '#/components/schemas/ShowCard'
+        - type: object
+          properties:
+            backdrop:
+              type: string
+              nullable: true
+            overview:
+              type: string
+              nullable: true
+            seasonsData:
+              type: object
+              description: Эпизоды по номерам сезонов (`"1"`, `"2"`, ...)
+              additionalProperties:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Episode'
+    VideoInfo:
+      type: object
+      properties:
+        codec:
+          type: string
+          nullable: true
+          example: h264
+        width:
+          type: integer
+          nullable: true
+          example: 1920
+        height:
+          type: integer
+          nullable: true
+          example: 1080
+        pixFmt:
+          type: string
+          nullable: true
+          example: yuv420p
+    AudioTrack:
+      type: object
+      properties:
+        index:
+          type: integer
+          description: Индекс потока в файле (для `/api/hls/.../a/{audio}/...`)
+          example: 1
+        codec:
+          type: string
+          example: ac3
+        channels:
+          type: integer
+          nullable: true
+          example: 6
+        language:
+          type: string
+          nullable: true
+          example: rus
+        title:
+          type: string
+          nullable: true
+          example: LostFilm
+        label:
+          type: string
+          example: Русский · LostFilm
+    SubtitleTrack:
+      type: object
+      properties:
+        key:
+          type: string
+          description: Ключ для `/api/subs/{fileId}/{key}`
+          example: s8
+        kind:
+          type: string
+          enum: [embedded, external]
+        streamIndex:
+          type: integer
+          nullable: true
+          description: Индекс потока в файле (для встроенных)
+        path:
+          type: string
+          nullable: true
+          description: Относительный путь к файлу субтитров (для внешних)
+        codec:
+          type: string
+          example: subrip
+        language:
+          type: string
+          nullable: true
+          example: eng
+        title:
+          type: string
+          nullable: true
+        forced:
+          type: boolean
+        default:
+          type: boolean
+        label:
+          type: string
+          example: English
+    PlayInfo:
+      type: object
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [movie, episode]
+        kindLabel:
+          type: string
+          example: Сериал
+        title:
+          type: string
+        subtitle:
+          type: string
+        backUrl:
+          type: string
+        poster:
+          type: string
+          nullable: true
+        backdrop:
+          type: string
+          nullable: true
+        file:
+          type: string
+        size:
+          type: integer
+        duration:
+          type: number
+          description: Длительность в секундах
+          example: 3697.184
+        video:
+          $ref: '#/components/schemas/VideoInfo'
+        audios:
+          type: array
+          items:
+            $ref: '#/components/schemas/AudioTrack'
+        audioTracks:
+          type: array
+          deprecated: true
+          description: Устаревший дубликат поля `audios`
+          items:
+            $ref: '#/components/schemas/AudioTrack'
+        subtitles:
+          type: array
+          items:
+            $ref: '#/components/schemas/SubtitleTrack'
+        hlsUrl:
+          type: string
+          example: /api/hls/ep-a14d92f7db6e/index.m3u8
+        streamUrl:
+          type: string
+          example: /api/stream/ep-a14d92f7db6e
+    ScanResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        scannedAt:
+          type: string
+          format: date-time
+        counts:
+          $ref: '#/components/schemas/Counts'
+        issues:
+          type: array
+          items:
+            $ref: '#/components/schemas/Issue'
+    Progress:
+      type: object
+      properties:
+        position:
+          type: integer
+          description: Позиция в секундах
+        duration:
+          type: integer
+          description: Длительность в секундах
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
+    ProgressInput:
+      type: object
+      required: [position]
+      properties:
+        position:
+          type: number
+          minimum: 0
+          description: Позиция в секундах
+        duration:
+          type: number
+          description: Длительность в секундах (сохраняется, если > 0)

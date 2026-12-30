@@ -99,40 +99,21 @@ MAX_SEGMENTS=3        # одновременных ffmpeg-сегментов (м
 Чтобы перезапросить метаданные, удалите запись из `tmdb-cache.json` (или файл
 целиком) и нажмите ↻ в интерфейсе / `POST /api/scan`.
 
-## API
+## Документация API
 
-```
-GET  /api/status
-GET  /api/library
-GET  /api/movies/:id
-GET  /api/shows/:key
-POST /api/scan
-GET  /posters/:file
-```
+- [`docs/API.md`](docs/API.md) — все эндпоинты с примерами `curl` и ответов.
+- Swagger UI: `http://media.brave.home/api/docs` (локально —
+  `http://localhost:3000/api/docs`).
+- Спецификация OpenAPI 3: [`docs/openapi.yaml`](docs/openapi.yaml)
+  (отдаётся сервером по `/api/openapi.yaml`).
 
-## Плеер
-
-- `GET  /api/play/:fileId` — информация о файле (длительность, разрешение,
-  аудиодорожки `audios[]` и субтитры `subtitles[]`: встроенные и внешние).
-- `GET  /api/hls/:fileId/index.m3u8` — VOD-плейлист HLS (первая аудиодорожка).
-- `GET  /api/hls/:fileId/a/:audio/index.m3u8` — плейлист с выбранной
-  аудиодорожкой (`audio` — индекс потока ffprobe из `audios[].index`).
-- `GET  /api/hls/:fileId/seg/:n.ts` и
-  `GET  /api/hls/:fileId/a/:audio/seg/:n.ts` — сегмент: ffmpeg перекодирует
-  фрагмент в H.264/AAC (до 3 параллельных процессов).
-- `GET  /api/subs/:fileId/:key?from=сек` — субтитры в NDJSON
-  (`{start,end,text}` построчно, в конце `{"done":true}`). Внешние
-  `.srt/.ass/.ssa/.vtt` (включая cp1251 и подпапки `Rus/Eng`) конвертируются
-  быстро; встроенные дорожки MKV читаются потоково с указанной позиции,
-  результат кэшируется в `server/data/subs/`.
-- `GET  /api/stream/:fileId` — исходный файл с поддержкой Range.
-- `GET/POST /api/progress/:fileId` — позиция просмотра (`progress.json`).
+## Интерфейс плеера
 
 В интерфейсе: кнопка «▶ Смотреть» у фильма и у каждого эпизода, страница
 `/watch/:fileId` (hls.js) с собственными контролами: перемотка по полосе с
 буфером, ±10 с, громкость, полный экран, выбор аудиодорожки и субтитров
 (внешние и встроенные) с отображением в собственном оверлее. Сохранение
-позиции и продолжение с места остановки (без всплывающего уведомления).
+позиции и продолжение с места остановки.
 
 Горячие клавиши (работают в английской и русской раскладках):
 `Space`/`K` — пауза, `←`/`→` — ±10 с (`Shift` — ±60 с),
